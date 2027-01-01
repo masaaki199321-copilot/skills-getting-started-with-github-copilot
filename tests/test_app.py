@@ -1,0 +1,112 @@
+from copy import deepcopy
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.app import activities, app
+
+
+@pytest.fixture
+def client():
+    original_activities = deepcopy(activities)
+    with TestClient(app) as test_client:
+        yield test_client
+    activities.clear()
+    activities.update(original_activities)
+
+
+def test_root_redirects_to_static_index(client):
+    response = client.get("/", follow_redirects=False)
+
+    assert response.status_code == 307
+    assert response.headers["location"] == "/static/index.html"
+
+
+def test_get_activities_returns_all_activities(client):
+    response = client.get("/activities")
+
+    assert response.status_code == 200
+    assert response.json() == activities
+
+
+def test_signup_adds_participant(client):
+    email = "new.student@mergington.edu"
+
+    response = client.post("/activities/Chess Club/signup", params={"email": email})
+
+    assert response.status_code == 200
+    assert response.json() == {"message": f"Signed up {email} for Chess Club"}
+    assert email in activities["Chess Club"]["participants"]
+
+
+def test_signup_rejects_duplicate_participant(client):
+    email = activities["Chess Club"]["participants"][0]
+
+    response = client.post("/activities/Chess Club/signup", params={"email": email})
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Student already signed up for this activity"}
+
+
+def test_signup_rejects_unknown_activity(client):
+    response = client.post("/activities/Unknown Club/signup", params={"email": "student@example.com"})
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Activity not found"}
+
+
+def test_signup_rejects_full_activity_without_changing_participants(client):
+    activity = activities["Chess Club"]
+    activity["max_participants"] = len(activity["participants"])
+    original_participants = activity["participants"].copy()
+
+    response = client.post(
+        "/activities/Chess Club/signup",
+        params={"email": "new.student@mergington.edu"},
+    )
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Activity is full"}
+    assert activity["participants"] == original_participants
+
+
+def test_signup_allows_last_available_spot(client):
+    activity = activities["Chess Club"]
+    activity["max_participants"] = len(activity["participants"]) + 1
+    email = "last.spot@mergington.edu"
+
+    response = client.post("/activities/Chess Club/signup", params={"email": email})
+
+    assert response.status_code == 200
+    assert len(activity["participants"]) == activity["max_participants"]
+    assert email in activity["participants"]
+
+
+def test_unregister_removes_participant(client):
+    email = activities["Chess Club"]["participants"][0]
+
+    response = client.delete("/activities/Chess Club/participants", params={"email": email})
+
+    assert response.status_code == 200
+    assert response.json() == {"message": f"Unregistered {email} from Chess Club"}
+    assert email not in activities["Chess Club"]["participants"]
+
+
+def test_unregister_rejects_unregistered_participant(client):
+    response = client.delete(
+        "/activities/Chess Club/participants",
+        params={"email": "not.registered@mergington.edu"},
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Student is not signed up for this activity"}
+
+
+def test_unregister_rejects_unknown_activity(client):
+    response = client.delete(
+        "/activities/Unknown Club/participants",
+        params={"email": "student@example.com"},
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Activity not found"}
